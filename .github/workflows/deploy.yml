@@ -64,16 +64,25 @@ jobs:
           EUROPE = set("""AL AD AM AT AZ BY BE BA BG HR CY CZ DK EE FO FI FR GE DE GI GR GL GG HU IS IE IM IT JE XK LV LI
                           LT LU MT MD MC ME NL MK NO PL PT RO RU SM RS SK SI ES SE CH TR UA GB VA AX EU KZ SJ""".split())
           iso = head.index("ISO-2")
+          # Only rows with "Yes" or "No" in the Latest column are shown; rows with it empty (or anything else) are left out.
+          lat = head.index("Latest") if "Latest" in head else None
+          if lat is None:
+              print("::warning::No 'Latest' column in the sheet; all rows kept")
           cut = head.index(STOP) if STOP in head else len(head)
           keep = [i for i, h in enumerate(head) if i < cut and h and h not in IGNORE]
           out = [[head[i] for i in keep]]
+          dropped = 0
           for r in rows[1:]:
               r = r + [""] * (len(head) - len(r))
               if not any(c.strip() for c in r) or r[iso].strip().upper() not in EUROPE:
                   continue
+              if lat is not None and r[lat].strip().lower() not in ("yes", "no"):
+                  dropped += 1
+                  continue
               out.append([r[i] for i in keep])
           with open("_site/data/parties.csv", "w", newline="", encoding="utf-8") as f:
               csv.writer(f).writerows(out)
+          print(f"{dropped} rows left out (Latest is neither Yes nor No)")
           print(f"{len(out)-1} rows, {len(keep)} columns kept; countries: {' '.join(sorted({r[iso] for r in rows[1:] if len(r) > iso and r[iso].strip().upper() in EUROPE}))}")
           PY
 
