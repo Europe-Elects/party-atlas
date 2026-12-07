@@ -148,7 +148,8 @@ const hideTip = () => (tip.style.opacity = 0);
 // ---------- KPIs ----------
 function renderKPIs() {
   const ids = new Set(VIEW.map(r => r[C.id]));
-  const countries = new Set(VIEW.map(r => r[C.iso]).filter(Boolean));
+  // The European Union (ISO "EU", for Europarty-level entries) is not a country or territory.
+  const countries = new Set(VIEW.map(r => r[C.iso]).filter(c => c && String(c).toUpperCase() !== "EU"));
   const withEP = VIEW.filter(r => r._ep && !r._lean).length;
   const sep = VIEW.filter(r => /^yes/i.test(r[C.sep])).length;
   // The column names the minority ("Albanian", "German", …) or says "No".
