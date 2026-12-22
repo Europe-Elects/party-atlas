@@ -63,7 +63,7 @@ const BY_NAME = {XK:"Kosovo"};
 
 const $ = s => document.querySelector(s);
 const tip = $("#tip");
-const clean = v => { v = (v ?? "").toString().replace(/[​-‍﻿]/g, "").trim(); return v; };
+const clean = v => { v = (v ?? "").toString().replace(/[\uE000-\uF8FF]/g, "").trim(); return v; };
 const isNone = v => !v || /^(unaffiliated|none|no|\*|-|–)$/i.test(v);
 const fmt = d3.format(",");
 
@@ -93,11 +93,16 @@ function normalise(r) {
   for (const k of Object.keys(r)) if (KEEP.has(k)) { const v = clean(r[k]); o[k] = v === "*" ? "unaffiliated" : v; }
   o._status = (o.Status || "unknown").toLowerCase();
   // current Europarty membership (an end date means it's past); otherwise a stated interest to join
-  const mem = (o[C.ep] || "").split(/[,;]/)[0].trim(), int = (o[C.epInt] || "").split(/[,;]/)[0].trim();
-  const current = !isNone(mem) && !o[C.epEnd];
-  o._lean = !current && !isNone(int) && !/^no$/i.test(int);
-  o._ep = current ? partyKey(mem) : o._lean ? partyKey(int) : "";
-  if (/^\d*$/.test(o._ep)) { o._ep = ""; o._lean = false; } // stray years / empty after "(2026)"
+  // A cell can name several Europarties ("Animal Politics EU; EGP"): the party counts as a member of each.
+  const partyKeys = v => [...new Set((v || "").split(/[,;]/).map(x => x.trim()).filter(x => !isNone(x)).map(partyKey)
+    .filter(k => !/^\d*$/.test(k)))]; // drops stray years / empty after "(2026)"
+  const mem = partyKeys(o[C.ep]), int = partyKeys(o[C.epInt]);
+  const current = mem.length > 0 && !o[C.epEnd];
+  // Europarties' own rows (ISO "EU") are not members of themselves.
+  o._isEU = (o[C.iso] || "").toUpperCase() === "EU";
+  o._lean = !o._isEU && !current && int.length > 0;
+  o._eps = o._isEU ? [] : current ? mem : int;
+  o._ep = o._eps[0] || ""; // first one: used for the colour of the dot
   let eu = (o[C.eu] || "").toLowerCase();
   o._eu = EU_ORDER.find(x => x.toLowerCase() === eu) || "";
   const y = parseInt((o[C.started] || "").match(/\d{4}/)?.[0], 10);
@@ -113,7 +118,7 @@ function apply() {
   VIEW = ALL.filter(r => r._status !== "realigned" && (!state.latest || r._latest) &&
     (!state.status || r._status === state.status) &&
     (!state.country || r[C.iso] === state.country) &&
-    (!state.ep || r._ep === state.ep && (state.lean || !r._lean)) &&
+    (!state.ep || r._eps.includes(state.ep) && (state.lean || !r._lean)) &&
     (!state.ideo || r[C.ideo] === state.ideo) &&
     (!q || r._search.includes(q)));
   shown = 100;
@@ -125,7 +130,9 @@ function syncHash() {
   for (const k of ["q", "country", "status", "ep", "ideo"]) if (state[k]) h.set(k, state[k]);
   try { history.replaceState(null, "", "#" + h); } catch {}
 }
-const epOf = r => (r._ep && (state.lean || !r._lean)) ? r._ep : "";
+// Europarty used for colouring: the selected one if the party belongs to it, otherwise the first one listed.
+const epOf = r => (r._ep && (state.lean || !r._lean)) ? (r._eps.includes(state.ep) ? state.ep : r._ep) : "";
+const epLabels = r => r._eps.map(epLabel).join(", ");
 
 function fillSelect(sel, values, label) {
   const cur = sel.value;
@@ -147,7 +154,8 @@ const hideTip = () => (tip.style.opacity = 0);
 
 // ---------- KPIs ----------
 function renderKPIs() {
-  const ids = new Set(VIEW.map(r => r[C.id]));
+  const parties = VIEW.filter(r => !r._isEU); // without the Europarties' own rows
+  const ids = new Set(parties.map(r => r[C.id]));
   // The European Union (ISO "EU", for Europarty-level entries) is not a country or territory.
   const countries = new Set(VIEW.map(r => r[C.iso]).filter(c => c && String(c).toUpperCase() !== "EU"));
   const withEP = VIEW.filter(r => r._ep && !r._lean).length;
@@ -156,7 +164,7 @@ function renderKPIs() {
   const minority = VIEW.filter(r => !isNone(r[C.minority])).length;
   const k = [
     [fmt(VIEW.length), "rows in view"], [fmt(ids.size), "distinct entities"], [fmt(countries.size), "countries & territories"],
-    [VIEW.length ? Math.round(100 * withEP / VIEW.length) + "%" : "–", "in a Europarty"],
+    [parties.length ? Math.round(100 * withEP / parties.length) + "%" : "–", "in a Europarty"],
     [fmt(minority), "recognised minority parties"], [fmt(sep), "separatist"],
   ];
   $("#kpis").innerHTML = k.map(([v, l]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
@@ -203,7 +211,7 @@ async function renderMap() {
   let feats;
   try { feats = await loadWorld(); } catch { el.innerHTML = `<p class="sub">Map unavailable offline.</p>`; return; }
   // colour by counts ignoring the country filter, so the map stays useful when one is selected
-  const base = ALL.filter(r => r._status !== "realigned" && (!state.latest || r._latest) && (!state.status || r._status === state.status) && (!state.ep || r._ep === state.ep && (state.lean || !r._lean)) && (!state.ideo || r[C.ideo] === state.ideo) && (!state.q || r._search.includes(state.q.toLowerCase())));
+  const base = ALL.filter(r => r._status !== "realigned" && (!state.latest || r._latest) && (!state.status || r._status === state.status) && (!state.ep || r._eps.includes(state.ep) && (state.lean || !r._lean)) && (!state.ideo || r[C.ideo] === state.ideo) && (!state.q || r._search.includes(state.q.toLowerCase())));
   const cnt = d3.rollup(base, v => v.length, r => r[C.iso]);
   const iso2ByNum = Object.fromEntries(Object.entries(NUM).map(([a, n]) => [n, a]));
   const iso2ByName = Object.fromEntries(Object.entries(BY_NAME).map(([a, n]) => [n, a]));
@@ -271,9 +279,9 @@ const hatchOf = k => { const i = EP.findIndex(e => e[0] === k); return i < 0 ? "
 
 function renderEPTotal() {
   const el = $("#ep-total"), host = d3.select(el); host.selectAll("*").remove();
-  const keys = [...new Set(VIEW.map(r => r._ep).filter(Boolean))];
+  const keys = [...new Set(VIEW.flatMap(r => r._eps))];
   const groups = keys.map(k => {
-    const rows = VIEW.filter(r => r._ep === k && (state.lean || !r._lean));
+    const rows = VIEW.filter(r => r._eps.includes(k) && (state.lean || !r._lean));
     return { key: k, firm: rows.filter(r => !r._lean).length, lean: rows.filter(r => r._lean).length, color: colorOf(k) };
   }).filter(d => d.firm + d.lean).sort((a, b) => (b.firm + b.lean) - (a.firm + a.lean));
   if (!groups.length) { host.append("p").attr("class", "sub").text("No Europarty members in view."); return; }
@@ -329,7 +337,7 @@ function renderSpectrum() {
   const fillSw = (c, o = 1) => `<i style="background:${c};opacity:${o};border-radius:50%"></i>`;
   const ringSw = c => `<i style="background:transparent;border:3px solid ${c};border-radius:50%;width:12px;height:12px"></i>`;
   $("#lr-legend").innerHTML =
-    `<div><b>Fill · Europarty</b> ${EP.filter(([k]) => ALL.some(r => r._ep === k)).map(([k, c]) => `<span>${fillSw(c)}${esc(epLabel(k))}</span>`).join("")}<span>${fillSw("#8A9099")}Other</span><span>${fillSw("var(--neutral)")}None</span>${state.lean ? `<span>${fillSw("#3399FF", 0.35)}faded = interest to join</span>` : ""}</div>` +
+    `<div><b>Fill · Europarty</b> ${EP.filter(([k]) => ALL.some(r => r._eps.includes(k))).map(([k, c]) => `<span>${fillSw(c)}${esc(epLabel(k))}</span>`).join("")}<span>${fillSw("#8A9099")}Other</span><span>${fillSw("var(--neutral)")}None</span>${state.lean ? `<span>${fillSw("#3399FF", 0.35)}faded = interest to join</span>` : ""}</div>` +
     `<div><b>Ring · EP group</b> ${EPG.map(([k, c]) => `<span>${ringSw(c)}${k}</span>`).join("")}<span><i style="border:1px solid var(--muted);border-radius:50%;width:10px;height:10px"></i>none</span></div>`;
 
   const el = $("#lr"), host = d3.select(el); host.selectAll("*").remove();
@@ -399,7 +407,7 @@ function renderSpectrum() {
     .style("cursor", "pointer")
     .on("mousemove", (ev, n) => {
       const r = n.r, g = epgOf(r);
-      showTip(ev, `<b>${esc(r[C.name])}</b>${r[C.abbr] ? ` (${esc(r[C.abbr])})` : ""}<br><span class="m">${esc(r[C.country])} · ${esc(r[C.ideo])}</span><br>EU stance: ${esc(r._eu || "not recorded")}<br>Europarty: ${epOf(r) ? esc(epLabel(r._ep)) + (r._lean ? " (interest to join)" : "") : "none"}<br>EP group: ${g ? esc(g) : "none"}`);
+      showTip(ev, `<b>${esc(r[C.name])}</b>${r[C.abbr] ? ` (${esc(r[C.abbr])})` : ""}<br><span class="m">${esc(r[C.country])} · ${esc(r[C.ideo])}</span><br>EU stance: ${esc(r._eu || "not recorded")}<br>Europarty: ${epOf(r) ? esc(epLabels(r)) + (r._lean ? " (interest to join)" : "") : "none"}<br>EP group: ${g ? esc(g) : "none"}`);
     })
     .on("mouseleave", hideTip).on("click", (ev, n) => openDrawer(n.r));
 }
@@ -542,7 +550,7 @@ const COLS = [
   ["name", "Party", r => r[C.name]],
   ["ideo", "Ideology", r => r[C.ideo]],
   ["eu", "EU stance", r => r._eu],
-  ["ep", "Europarty", r => (epOf(r) ? epLabel(r._ep) + (r._lean ? " (interested)" : "") : "")],
+  ["ep", "Europarty", r => (epOf(r) ? epLabels(r) + (r._lean ? " (interested)" : "") : "")],
   ["epg", "EP group", r => isNone(r["European Parliament Group"]) ? "" : r["European Parliament Group"]],
   ["year", "Since", r => r._year ?? ""],
   ["status", "Status", r => r._status],
@@ -556,7 +564,7 @@ function renderTable() {
     <td>${esc(r[C.country])}</td><td><b>${esc(r[C.abbr])}</b></td>
     <td>${esc(r[C.name])}<br><span class="native">${esc(trunc(r[C.native] || "", 48))}</span></td>
     <td>${esc(r[C.ideo])}</td><td>${esc(r._eu)}</td>
-    <td>${epOf(r) ? `<span class="pill"><i style="background:${colorOf(r._ep)}"></i>${esc(epLabel(r._ep))}${r._lean ? ' <span class="native">interested</span>' : ""}</span>` : ""}</td>
+    <td>${epOf(r) ? `<span class="pill"><i style="background:${colorOf(epOf(r))}"></i>${esc(epLabels(r))}${r._lean ? ' <span class="native">interested</span>' : ""}</span>` : ""}</td>
     <td>${esc(isNone(r["European Parliament Group"]) ? "" : r["European Parliament Group"])}</td>
     <td class="num">${r._year ?? ""}</td><td><span class="status">${esc(r._status)}</span></td></tr>`).join("");
   $("#tbl tbody").querySelectorAll("tr").forEach(tr => tr.onclick = () => openDrawer(ALL[+tr.dataset.i]));
@@ -691,7 +699,7 @@ async function boot() {
   rows.forEach(r => { r._latest = r._ver === maxVer.get(r[C.id] || r[C.name]); });
   ALL = rows;
   const fromSample = data.url.includes("sample");
-  $("#data-stamp").textContent = `${fmt(ALL.filter(r => r._latest).length)} parties${fromSample ? " (sample data)" : ""}${data.stamp ? " · updated " + new Date(data.stamp).toLocaleDateString() : ""}`;
+  $("#data-stamp").textContent = `${fmt(ALL.filter(r => r._latest && !r._isEU).length)} parties${fromSample ? " (sample data)" : ""}${data.stamp ? " · updated " + new Date(data.stamp).toLocaleDateString() : ""}`;
 
   const countries = [...d3.rollup(ALL, v => v[0][C.country], r => r[C.iso])].filter(([k]) => k).sort((a, b) => String(a[1]).localeCompare(String(b[1]), "en", { sensitivity: "base" })); // "Åland" sorts as "Aland"
   fillSelect($("#f-country"), countries.map(([iso, n]) => [iso, n]), "All countries");
@@ -700,7 +708,7 @@ async function boot() {
   $("#f-status").innerHTML = `<option value="">All statuses</option>` + statuses.map(([s, n]) => `<option value="${esc(s)}">${esc(s)} (${n})</option>`).join("");
   if (!statuses.some(s => s[0] === "active")) state.status = "";
   $("#f-status").value = state.status;
-  const eps = [...new Set(ALL.map(r => r._ep).filter(Boolean))].sort((a, b) => (EP.findIndex(e => e[0] === a) + 1 || 99) - (EP.findIndex(e => e[0] === b) + 1 || 99));
+  const eps = [...new Set(ALL.flatMap(r => r._eps))].sort((a, b) => (EP.findIndex(e => e[0] === a) + 1 || 99) - (EP.findIndex(e => e[0] === b) + 1 || 99));
   fillSelect($("#f-ep"), eps.map(e => [e, epLabel(e)]), "All Europarties");
   const ideos = [...new Set(ALL.map(r => r[C.ideo]).filter(Boolean))].sort();
   fillSelect($("#f-ideo"), ideos.map(e => [e, e]), "All ideologies");
